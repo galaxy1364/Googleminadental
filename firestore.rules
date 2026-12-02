@@ -1,0 +1,508 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isNonNegInt(val) {
+      return val is int && val >= 0;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidClinicProfile(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.clinicName, 1, 120) &&
+             isStr(data.managerName, 1, 120) &&
+             isOptStr(data, 'managerEmail', 180) &&
+             isOptStr(data, 'activeStaffId', 128) &&
+             data.backupSchedule in ['REALTIME', 'DAILY', 'WEEKLY', 'MANUAL'] &&
+             isOptStr(data, 'lastBackupJalali', 40);
+    }
+
+    function isValidPatient(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.fileNumber, 1, 40) &&
+             isStr(data.fullName, 1, 120) &&
+             isStr(data.phone, 4, 24) &&
+             isOptStr(data, 'nationalId', 20) &&
+             isOptStr(data, 'birthDateJalali', 20) &&
+             data.gender in ['MALE', 'FEMALE'] &&
+             isOptStr(data, 'bloodType', 10) &&
+             isOptStr(data, 'allergies', 300) &&
+             isOptStr(data, 'medicalNotes', 1000) &&
+             isOptStr(data, 'assignedDoctorName', 120) &&
+             data.activeStage in ['INTAKE', 'EXAM', 'TREATMENT', 'LAB', 'IMPLANT', 'COMPLETED'] &&
+             isNonNegInt(data.totalBilled) &&
+             isNonNegInt(data.totalPaid) &&
+             data.palmerChart is map && data.palmerChart.size() <= 64;
+    }
+
+    function isValidAppointment(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.patientId, 1, 128) &&
+             isStr(data.patientName, 1, 120) &&
+             isOptStr(data, 'patientPhone', 24) &&
+             isStr(data.doctorName, 1, 120) &&
+             isStr(data.jalaliDate, 8, 20) &&
+             isStr(data.timeSlot, 3, 16) &&
+             isNonNegInt(data.durationMinutes) && data.durationMinutes <= 480 &&
+             isStr(data.serviceTitle, 1, 140) &&
+             data.status in ['SCHEDULED', 'CONFIRMED', 'IN_CHAIR', 'COMPLETED', 'CANCELLED'] &&
+             isOptStr(data, 'notes', 600) &&
+             isNonNegInt(data.reminderDaysBefore) && data.reminderDaysBefore <= 90;
+    }
+
+    function isValidTreatmentRecord(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.patientId, 1, 128) &&
+             isStr(data.patientName, 1, 120) &&
+             isOptStr(data, 'patientFileNumber', 40) &&
+             isStr(data.doctorName, 1, 120) &&
+             data.palmerQuadrant in ['UR', 'UL', 'LR', 'LL'] &&
+             data.toothNumber is int && data.toothNumber >= 1 && data.toothNumber <= 8 &&
+             isStr(data.serviceCategory, 1, 80) &&
+             isStr(data.serviceName, 1, 140) &&
+             isNonNegInt(data.basePrice) &&
+             isNonNegInt(data.discount) &&
+             isNonNegInt(data.finalPrice) &&
+             isNonNegInt(data.labCost) &&
+             isStr(data.jalaliDate, 8, 20) &&
+             data.stage in ['PLANNING', 'IN_PROGRESS', 'LAB_SENT', 'COMPLETED'] &&
+             isOptStr(data, 'notes', 600) &&
+             data.priceLocked is bool &&
+             data.createdByRole in ['MANAGER', 'DOCTOR', 'SECRETARY', 'ASSISTANT'];
+    }
+
+    function isValidLabOrder(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.patientId, 1, 128) &&
+             isStr(data.patientName, 1, 120) &&
+             isOptStr(data, 'patientFileNumber', 40) &&
+             isStr(data.doctorName, 1, 120) &&
+             isStr(data.labName, 1, 120) &&
+             data.labType in ['FIXED', 'REMOVABLE'] &&
+             isStr(data.prosthesisType, 1, 120) &&
+             isStr(data.palmerTooth, 1, 30) &&
+             isOptStr(data, 'shade', 20) &&
+             isStr(data.sendDateJalali, 8, 20) &&
+             isStr(data.dueDateJalali, 8, 20) &&
+             isOptStr(data, 'receiveDateJalali', 20) &&
+             isNonNegInt(data.cost) &&
+             data.stage in ['ORDERED', 'SENT', 'TRY_IN', 'RECEIVED', 'DELIVERED'] &&
+             isNonNegInt(data.reminderDaysBefore) && data.reminderDaysBefore <= 90 &&
+             isOptStr(data, 'notes', 600);
+    }
+
+    function isValidImplantCase(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.patientId, 1, 128) &&
+             isStr(data.patientName, 1, 120) &&
+             isOptStr(data, 'patientFileNumber', 40) &&
+             isStr(data.doctorName, 1, 120) &&
+             isStr(data.palmerTooth, 1, 30) &&
+             isStr(data.brandSystem, 1, 80) &&
+             isOptStr(data, 'fixtureSize', 40) &&
+             isStr(data.surgeryDateJalali, 8, 20) &&
+             isOptStr(data, 'healingDateJalali', 20) &&
+             isOptStr(data, 'impressionDateJalali', 20) &&
+             isOptStr(data, 'labOrderDateJalali', 20) &&
+             isOptStr(data, 'deliveryDateJalali', 20) &&
+             data.stage in ['SURGERY', 'HEALING', 'IMPRESSION', 'LAB_ORDER', 'RECEIVED', 'DELIVERED'] &&
+             isNonNegInt(data.reminderDaysBefore) && data.reminderDaysBefore <= 180 &&
+             isNonNegInt(data.totalCost) &&
+             isOptStr(data, 'notes', 600);
+    }
+
+    function isValidFinancialRecord(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.patientId, 1, 128) &&
+             isStr(data.patientName, 1, 120) &&
+             isOptStr(data, 'patientFileNumber', 40) &&
+             isStr(data.doctorName, 1, 120) &&
+             isStr(data.treatmentSummary, 1, 200) &&
+             isOptStr(data, 'palmerTooth', 30) &&
+             data.paymentType in ['CASH', 'CARD', 'INSTALLMENT', 'CHEQUE', 'GUARANTEE_CHEQUE'] &&
+             isNonNegInt(data.totalAmount) &&
+             isNonNegInt(data.paidAmount) &&
+             isStr(data.dueDateJalali, 8, 20) &&
+             isOptStr(data, 'chequeNumber', 40) &&
+             isOptStr(data, 'chequeBank', 60) &&
+             isOptStr(data, 'sayadiId', 30) &&
+             isNonNegInt(data.installmentIndex) && data.installmentIndex <= 60 &&
+             isNonNegInt(data.installmentTotal) && data.installmentTotal <= 60 &&
+             data.status in ['PENDING', 'PARTIAL', 'PAID', 'OVERDUE', 'RETURNED'] &&
+             isNonNegInt(data.reminderDaysBefore) && data.reminderDaysBefore <= 90 &&
+             isOptStr(data, 'notes', 600);
+    }
+
+    function isValidInventoryItem(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.name, 1, 140) &&
+             isStr(data.category, 1, 80) &&
+             isOptStr(data, 'brand', 80) &&
+             isStr(data.unit, 1, 40) &&
+             isNonNegInt(data.quantity) &&
+             isNonNegInt(data.minThreshold) &&
+             isNonNegInt(data.unitPrice) &&
+             isOptStr(data, 'expiryDateJalali', 20) &&
+             isOptStr(data, 'supplierName', 120);
+    }
+
+    function isValidReminderItem(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.title, 1, 160) &&
+             isOptStr(data, 'description', 600) &&
+             data.category in ['APPOINTMENT', 'CHEQUE', 'DEBT', 'IMPLANT', 'LAB', 'FOLLOW_UP', 'INVENTORY'] &&
+             isOptStr(data, 'patientId', 128) &&
+             isOptStr(data, 'patientName', 120) &&
+             isStr(data.targetDateJalali, 8, 20) &&
+             isNonNegInt(data.daysBefore) && data.daysBefore <= 180 &&
+             data.priority in ['LOW', 'NORMAL', 'HIGH', 'URGENT'] &&
+             data.completed is bool;
+    }
+
+    function isValidMessageCampaign(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.title, 1, 140) &&
+             isStr(data.body, 1, 1000) &&
+             data.channel in ['SMS', 'WHATSAPP', 'IN_APP', 'AD_CAMPAIGN'] &&
+             data.audienceType in ['PATIENT', 'DEBTORS', 'IMPLANT_FOLLOWUP', 'ALL_PATIENTS'] &&
+             isOptStr(data, 'recipientName', 120) &&
+             isOptStr(data, 'recipientPhone', 24) &&
+             isStr(data.scheduledDateJalali, 8, 20) &&
+             data.status in ['DRAFT', 'SCHEDULED', 'SENT'];
+    }
+
+    function isValidStaffMember(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.fullName, 1, 120) &&
+             data.role in ['MANAGER', 'DOCTOR', 'SECRETARY', 'ASSISTANT'] &&
+             isStr(data.email, 3, 180) &&
+             isStr(data.phone, 4, 24) &&
+             isStr(data.pinCode, 4, 12) &&
+             data.compensationModel in ['HALF_AFTER_LAB', 'FIXED_PER_TREATMENT', 'PERCENTAGE'] &&
+             isNonNegInt(data.commissionPercent) && data.commissionPercent <= 100 &&
+             isNonNegInt(data.fixedFeeAmount) &&
+             data.canEditPrices is bool &&
+             data.canDeleteRecords is bool &&
+             data.canViewFinancials is bool &&
+             data.canManageStaff is bool &&
+             data.active is bool;
+    }
+
+    function isValidDentalServiceItem(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.category, 1, 80) &&
+             isStr(data.name, 1, 140) &&
+             isNonNegInt(data.defaultPrice) &&
+             isNonNegInt(data.defaultLabCost) &&
+             isNonNegInt(data.defaultDurationMinutes) && data.defaultDurationMinutes <= 480 &&
+             data.active is bool;
+    }
+
+    function isValidDentalLabDirectory(data) {
+      return isStr(data.userId, 1, 128) &&
+             isStr(data.name, 1, 120) &&
+             data.specialty in ['FIXED', 'REMOVABLE', 'BOTH'] &&
+             isStr(data.phone, 4, 24) &&
+             isOptStr(data, 'contactPerson', 120) &&
+             isOptStr(data, 'address', 300) &&
+             isNonNegInt(data.avgTurnaroundDays) && data.avgTurnaroundDays <= 90;
+    }
+
+    // --- Root Clinic Profile ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'clinicName', 'managerName', 'backupSchedule', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'clinicName', 'managerName', 'managerEmail', 'activeStaffId', 'backupSchedule', 'lastBackupJalali', 'createdAt', 'updatedAt']) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        isValidClinicProfile(incoming());
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        isValidClinicProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['clinicName', 'managerName', 'managerEmail', 'activeStaffId', 'backupSchedule', 'lastBackupJalali', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- Patients ---
+      match /patients/{patientId} {
+        allow get: if isOwner(userId) && isValidId(patientId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(patientId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'fileNumber', 'fullName', 'phone', 'gender', 'activeStage', 'totalBilled', 'totalPaid', 'palmerChart', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'fileNumber', 'fullName', 'phone', 'nationalId', 'birthDateJalali', 'gender', 'bloodType', 'allergies', 'medicalNotes', 'assignedDoctorName', 'activeStage', 'totalBilled', 'totalPaid', 'palmerChart', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidPatient(incoming());
+        allow update: if isOwner(userId) && isValidId(patientId) &&
+          isValidPatient(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fileNumber', 'fullName', 'phone', 'nationalId', 'birthDateJalali', 'gender', 'bloodType', 'allergies', 'medicalNotes', 'assignedDoctorName', 'activeStage', 'totalBilled', 'totalPaid', 'palmerChart', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(patientId);
+      }
+
+      // --- Appointments ---
+      match /appointments/{appointmentId} {
+        allow get: if isOwner(userId) && isValidId(appointmentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(appointmentId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'patientId', 'patientName', 'doctorName', 'jalaliDate', 'timeSlot', 'durationMinutes', 'serviceTitle', 'status', 'reminderDaysBefore', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'patientId', 'patientName', 'patientPhone', 'doctorName', 'jalaliDate', 'timeSlot', 'durationMinutes', 'serviceTitle', 'status', 'notes', 'reminderDaysBefore', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidAppointment(incoming());
+        allow update: if isOwner(userId) && isValidId(appointmentId) &&
+          isValidAppointment(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['patientId', 'patientName', 'patientPhone', 'doctorName', 'jalaliDate', 'timeSlot', 'durationMinutes', 'serviceTitle', 'status', 'notes', 'reminderDaysBefore', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(appointmentId);
+      }
+
+      // --- Treatments ---
+      match /treatments/{treatmentId} {
+        allow get: if isOwner(userId) && isValidId(treatmentId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(treatmentId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'patientId', 'patientName', 'doctorName', 'palmerQuadrant', 'toothNumber', 'serviceCategory', 'serviceName', 'basePrice', 'discount', 'finalPrice', 'labCost', 'jalaliDate', 'stage', 'priceLocked', 'createdByRole', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'patientId', 'patientName', 'patientFileNumber', 'doctorName', 'palmerQuadrant', 'toothNumber', 'serviceCategory', 'serviceName', 'basePrice', 'discount', 'finalPrice', 'labCost', 'jalaliDate', 'stage', 'notes', 'priceLocked', 'createdByRole', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidTreatmentRecord(incoming());
+        allow update: if isOwner(userId) && isValidId(treatmentId) &&
+          isValidTreatmentRecord(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['patientId', 'patientName', 'patientFileNumber', 'doctorName', 'palmerQuadrant', 'toothNumber', 'serviceCategory', 'serviceName', 'basePrice', 'discount', 'finalPrice', 'labCost', 'jalaliDate', 'stage', 'notes', 'priceLocked', 'createdByRole', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(treatmentId);
+      }
+
+      // --- Lab Orders ---
+      match /labOrders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(orderId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'patientId', 'patientName', 'doctorName', 'labName', 'labType', 'prosthesisType', 'palmerTooth', 'sendDateJalali', 'dueDateJalali', 'cost', 'stage', 'reminderDaysBefore', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'patientId', 'patientName', 'patientFileNumber', 'doctorName', 'labName', 'labType', 'prosthesisType', 'palmerTooth', 'shade', 'sendDateJalali', 'dueDateJalali', 'receiveDateJalali', 'cost', 'stage', 'reminderDaysBefore', 'notes', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidLabOrder(incoming());
+        allow update: if isOwner(userId) && isValidId(orderId) &&
+          isValidLabOrder(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['patientId', 'patientName', 'patientFileNumber', 'doctorName', 'labName', 'labType', 'prosthesisType', 'palmerTooth', 'shade', 'sendDateJalali', 'dueDateJalali', 'receiveDateJalali', 'cost', 'stage', 'reminderDaysBefore', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(orderId);
+      }
+
+      // --- Implants ---
+      match /implants/{implantId} {
+        allow get: if isOwner(userId) && isValidId(implantId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(implantId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'patientId', 'patientName', 'doctorName', 'palmerTooth', 'brandSystem', 'surgeryDateJalali', 'stage', 'reminderDaysBefore', 'totalCost', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'patientId', 'patientName', 'patientFileNumber', 'doctorName', 'palmerTooth', 'brandSystem', 'fixtureSize', 'surgeryDateJalali', 'healingDateJalali', 'impressionDateJalali', 'labOrderDateJalali', 'deliveryDateJalali', 'stage', 'reminderDaysBefore', 'totalCost', 'notes', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidImplantCase(incoming());
+        allow update: if isOwner(userId) && isValidId(implantId) &&
+          isValidImplantCase(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['patientId', 'patientName', 'patientFileNumber', 'doctorName', 'palmerTooth', 'brandSystem', 'fixtureSize', 'surgeryDateJalali', 'healingDateJalali', 'impressionDateJalali', 'labOrderDateJalali', 'deliveryDateJalali', 'stage', 'reminderDaysBefore', 'totalCost', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(implantId);
+      }
+
+      // --- Financials ---
+      match /financials/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(recordId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'patientId', 'patientName', 'doctorName', 'treatmentSummary', 'paymentType', 'totalAmount', 'paidAmount', 'dueDateJalali', 'installmentIndex', 'installmentTotal', 'status', 'reminderDaysBefore', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'patientId', 'patientName', 'patientFileNumber', 'doctorName', 'treatmentSummary', 'palmerTooth', 'paymentType', 'totalAmount', 'paidAmount', 'dueDateJalali', 'chequeNumber', 'chequeBank', 'sayadiId', 'installmentIndex', 'installmentTotal', 'status', 'reminderDaysBefore', 'notes', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidFinancialRecord(incoming());
+        allow update: if isOwner(userId) && isValidId(recordId) &&
+          isValidFinancialRecord(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['patientId', 'patientName', 'patientFileNumber', 'doctorName', 'treatmentSummary', 'palmerTooth', 'paymentType', 'totalAmount', 'paidAmount', 'dueDateJalali', 'chequeNumber', 'chequeBank', 'sayadiId', 'installmentIndex', 'installmentTotal', 'status', 'reminderDaysBefore', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      // --- Inventory ---
+      match /inventory/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(itemId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'name', 'category', 'unit', 'quantity', 'minThreshold', 'unitPrice', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'category', 'brand', 'unit', 'quantity', 'minThreshold', 'unitPrice', 'expiryDateJalali', 'supplierName', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidInventoryItem(incoming());
+        allow update: if isOwner(userId) && isValidId(itemId) &&
+          isValidInventoryItem(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'brand', 'unit', 'quantity', 'minThreshold', 'unitPrice', 'expiryDateJalali', 'supplierName', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      // --- Reminders ---
+      match /reminders/{reminderId} {
+        allow get: if isOwner(userId) && isValidId(reminderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(reminderId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'title', 'category', 'targetDateJalali', 'daysBefore', 'priority', 'completed', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'description', 'category', 'patientId', 'patientName', 'targetDateJalali', 'daysBefore', 'priority', 'completed', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidReminderItem(incoming());
+        allow update: if isOwner(userId) && isValidId(reminderId) &&
+          isValidReminderItem(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'patientId', 'patientName', 'targetDateJalali', 'daysBefore', 'priority', 'completed', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(reminderId);
+      }
+
+      // --- Messages & Ads ---
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(messageId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'title', 'body', 'channel', 'audienceType', 'scheduledDateJalali', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'body', 'channel', 'audienceType', 'recipientName', 'recipientPhone', 'scheduledDateJalali', 'status', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidMessageCampaign(incoming());
+        allow update: if isOwner(userId) && isValidId(messageId) &&
+          isValidMessageCampaign(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'channel', 'audienceType', 'recipientName', 'recipientPhone', 'scheduledDateJalali', 'status', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      // --- Staff ---
+      match /staff/{staffId} {
+        allow get: if isOwner(userId) && isValidId(staffId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(staffId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'fullName', 'role', 'email', 'phone', 'pinCode', 'compensationModel', 'commissionPercent', 'fixedFeeAmount', 'canEditPrices', 'canDeleteRecords', 'canViewFinancials', 'canManageStaff', 'active', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'fullName', 'role', 'email', 'phone', 'pinCode', 'compensationModel', 'commissionPercent', 'fixedFeeAmount', 'canEditPrices', 'canDeleteRecords', 'canViewFinancials', 'canManageStaff', 'active', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidStaffMember(incoming());
+        allow update: if isOwner(userId) && isValidId(staffId) &&
+          isValidStaffMember(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'email', 'phone', 'pinCode', 'compensationModel', 'commissionPercent', 'fixedFeeAmount', 'canEditPrices', 'canDeleteRecords', 'canViewFinancials', 'canManageStaff', 'active', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(staffId);
+      }
+
+      // --- Services Catalog ---
+      match /services/{serviceId} {
+        allow get: if isOwner(userId) && isValidId(serviceId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(serviceId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'category', 'name', 'defaultPrice', 'defaultLabCost', 'defaultDurationMinutes', 'active', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'category', 'name', 'defaultPrice', 'defaultLabCost', 'defaultDurationMinutes', 'active', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidDentalServiceItem(incoming());
+        allow update: if isOwner(userId) && isValidId(serviceId) &&
+          isValidDentalServiceItem(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['category', 'name', 'defaultPrice', 'defaultLabCost', 'defaultDurationMinutes', 'active', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(serviceId);
+      }
+
+      // --- Labs Directory ---
+      match /labs/{labId} {
+        allow get: if isOwner(userId) && isValidId(labId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(labId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'name', 'specialty', 'phone', 'avgTurnaroundDays', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'specialty', 'phone', 'contactPerson', 'address', 'avgTurnaroundDays', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidDentalLabDirectory(incoming());
+        allow update: if isOwner(userId) && isValidId(labId) &&
+          isValidDentalLabDirectory(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'specialty', 'phone', 'contactPerson', 'address', 'avgTurnaroundDays', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(labId);
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "مینادنتال",
+  "description": "سامانه جامع مدیریت مطب دندانپزشکی مینادنتال با الگوی کیوبانک، تقویم شمسی، نوبت‌دهی، پرونده بیماران، چارت پالمر، لابراتوار، ایمپلنت، مالی و دستیار هوشمند",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
